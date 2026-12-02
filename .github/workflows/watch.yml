@@ -9,10 +9,8 @@ name: Watch CEF
 # build that fails is carried on by hand (Re-run failed jobs, resume_run).
 
 on:
-  # Not on the hour, when GitHub delays scheduled runs the most, or drops them.
-  schedule:
-    - cron: "17 2 * * *"
-      timezone: Europe/Paris
+  # No schedule: Dray pins one CEF version (the cef crate's), and moves to the
+  # next one on purpose, by hand.
   workflow_dispatch:
     inputs:
       dry_run:

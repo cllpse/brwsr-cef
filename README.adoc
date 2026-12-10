@@ -1,22 +1,23 @@
-= dray-cef: CEF with proprietary codecs, for Dray
+= brwsr-cef: CEF with proprietary codecs, for brwsr
 :toc: left
 :toclevels: 2
 :icons: font
 
 [.lead]
-Binary distributions of the https://github.com/chromiumembedded/cef[Chromium Embedded Framework] built from source with the proprietary codecs (H.264, AAC, HEVC), on GitHub's own runners, for the in-app browser of https://github.com/monorepo-labs/dray[Dray].
+Binary distributions of the https://github.com/chromiumembedded/cef[Chromium Embedded Framework] built from source with the proprietary codecs (H.264, AAC, HEVC), on GitHub's own runners, for https://github.com/cllpse/brwsr[brwsr]: Google Photos and Twitch, among others, play only H.264 and AAC.
 
 [NOTE]
 ====
-This is a fork of https://github.com/KodeinKoders/BoCEFwPC[KodeinKoders/BoCEFwPC] (MIT), which did all the work of building CEF in chained jobs on free runners.
-What changed here: the version is the one Dray's `cef` crate pins (CEF 158, branch 8127), the macOS builds run on the `xcode-27` runners that branch needs, macOS x64 is added (cross-compiled on Apple silicon), and the nightly *Watch CEF* schedule is off, since Dray moves to a new version on purpose.
+This is a copy of https://github.com/monorepo-labs/dray-cef[monorepo-labs/dray-cef] (MIT), itself a fork of https://github.com/KodeinKoders/BoCEFwPC[KodeinKoders/BoCEFwPC] (MIT), which did all the work of building CEF in chained jobs on free runners.
+dray-cef moved it to the version that the `cef` crate pins (CEF 158, branch 8127), which brwsr uses too, and turned the nightly *Watch CEF* schedule off.
+What changed here: brwsr runs only on Linux x64, so *Build CEF* builds `linux64` unless told otherwise; the binaries are built in this repository rather than downloaded from another's.
 The rest of this file is upstream's, with the names changed where they apply.
 ====
 
 The official builds at https://cef-builds.spotifycdn.com/index.html[cef-builds.spotifycdn.com] leave the proprietary codecs out on purpose (https://github.com/chromiumembedded/cef/issues/3559[cef#3559]): a web page cannot play an MP4 video in them, which is most of the video on X.
 This repository builds the same "minimal" distributions with them, under the official file names, so that a project that downloads the official archive only has to change its URL.
 
-The version built is in link:CEF_VERSION[`CEF_VERSION`]: CEF 158 (branch 8127), the one that the https://crates.io/crates/cef[`cef` crate] Dray uses is built against.
+The version built is in link:CEF_VERSION[`CEF_VERSION`]: CEF 158 (branch 8127), the one that the https://crates.io/crates/cef[`cef` crate] brwsr uses is built against.
 The platforms are those of link:platforms.json[`platforms.json`]:
 
 [cols="2,3"]
@@ -43,7 +44,7 @@ The platforms are those of link:platforms.json[`platforms.json`]:
 |===
 
 A build from nothing takes 12 to 21 hours a platform (upstream measured CEF 150: 12½ for Linux x64, 17½ for macOS arm64, 20 for Linux arm64, 21½ for Windows x64, 33 for Windows arm64).
-Dray does not use `windowsarm64` yet; it is kept so that it can be built when it does.
+brwsr uses only `linux64`; the others are kept so that they can be built.
 
 
 == The releases
@@ -57,7 +58,7 @@ Each release is tagged with the CEF version it holds (`150.0.24+g62e98ba+chromiu
 An archive downloads from the release, with the version as it is, `+` included:
 
 ....
-https://github.com/monorepo-labs/dray-cef/releases/download/<version>/cef_binary_<version>_<platform>_minimal.tar.bz2
+https://github.com/cllpse/brwsr-cef/releases/download/<version>/cef_binary_<version>_<platform>_minimal.tar.bz2
 ....
 
 The GN args are CEF's own, plus those of `gn_defines` in link:scripts/cef-build.sh[`scripts/cef-build.sh`] and of the platform's script:

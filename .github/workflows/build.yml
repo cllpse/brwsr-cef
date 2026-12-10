@@ -16,7 +16,7 @@ on:
     inputs:
       platforms:
         description: Platforms to build, comma-separated, as in platforms.json
-        default: macosarm64
+        default: linux64
       cef_version:
         description: CEF version, as in the official archive names; empty = the file CEF_VERSION
         default: ""

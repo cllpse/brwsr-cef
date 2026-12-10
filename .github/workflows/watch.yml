@@ -9,7 +9,7 @@ name: Watch CEF
 # build that fails is carried on by hand (Re-run failed jobs, resume_run).
 
 on:
-  # No schedule: Dray pins one CEF version (the cef crate's), and moves to the
+  # No schedule: brwsr pins one CEF version (the cef crate's), and moves to the
   # next one on purpose, by hand.
   workflow_dispatch:
     inputs:

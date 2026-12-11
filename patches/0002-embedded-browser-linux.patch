@@ -11,6 +11,13 @@ the pull requests of patches/0001.
   while its widget is active, and the compositor gives the keyboard to the
   client's surface, so the client hands it on and takes it back. SetFocus
   now activates or deactivates an embedded browser's widget.
+- Keyboard for every browser: the compositor names the client's surface
+  only when the keyboard enters it, and Ozone kept that only while a
+  browser was being created there, so each browser after the first never
+  got the keyboard until the client's window lost it and got it back. An
+  embedded browser now keeps its surface registered for its life, and
+  Ozone forgets the surface's focus only once no browser is embedded in it
+  (wayland_embed_brwsr.patch).
 - Stacking: Chromium put each embedded subsurface on top of its siblings,
   over the client's own (a toolbar or a menu it draws over the page). It
   now goes just above the parent (patch/patches/wayland_embed_brwsr.patch).
@@ -51,7 +58,7 @@ index 83bbddd5..e03b84ad 100644
    if (!CEF_CURRENTLY_ON_UIT()) {
      CEF_POST_TASK(CEF_UIT,
 diff --git i/libcef/browser/native/browser_platform_delegate_native_linux.cc w/libcef/browser/native/browser_platform_delegate_native_linux.cc
-index 5e6fa150..ee347b54 100644
+index 5e6fa150..d5f43c40 100644
 --- i/libcef/browser/native/browser_platform_delegate_native_linux.cc
 +++ w/libcef/browser/native/browser_platform_delegate_native_linux.cc
 @@ -4,7 +4,14 @@
@@ -134,7 +141,28 @@ index 5e6fa150..ee347b54 100644
    CefBrowserPlatformDelegateNativeAura::BrowserDestroyed(browser);
  
    if (host_window_created_) {
-@@ -156,9 +204,51 @@ bool CefBrowserPlatformDelegateNativeLinux::CreateWaylandHostWindow(
+@@ -143,11 +191,15 @@ bool CefBrowserPlatformDelegateNativeLinux::CreateWaylandHostWindow(
+       base::BindOnce(&CefBrowserPlatformDelegateNativeLinux::OnWidgetDeleted,
+                      linux_weak_factory_.GetWeakPtr(),
+                      GetWidgetDeleteCallback()));
+-  {
+-    cef_wayland::ScopedParentSurface parent(
+-        window_info_.parent_wayland_surface, window_info_.parent_xdg_surface);
+-    widget_delegate->Init(parent.widget(), web_contents_, rect);
+-  }
++  // Kept for the browser's life, not only through Init(): Ozone keeps which
++  // of the client's surfaces has the keyboard while one is registered, and
++  // the compositor says so only when the keyboard enters the surface. When
++  // the registration ended with Init(), it forgot, and a browser created
++  // after the first never got the keyboard until the client's window lost
++  // it and got it back.
++  wayland_parent_ = std::make_unique<cef_wayland::ScopedParentSurface>(
++      window_info_.parent_wayland_surface, window_info_.parent_xdg_surface);
++  widget_delegate->Init(wayland_parent_->widget(), web_contents_, rect);
+   window_widget_ = widget_delegate->GetWidget();
+ 
+   host_window_created_ = true;
+@@ -156,12 +208,55 @@ bool CefBrowserPlatformDelegateNativeLinux::CreateWaylandHostWindow(
    browser_->AddRef();
  
    window_widget_->Show();
@@ -186,7 +214,11 @@ index 5e6fa150..ee347b54 100644
  void CefBrowserPlatformDelegateNativeLinux::OnWidgetDeleted(
      base::OnceClosure clear_widget) {
    std::move(clear_widget).Run();
-@@ -196,6 +286,22 @@ views::Widget* CefBrowserPlatformDelegateNativeLinux::GetWindowWidget() const {
++  wayland_parent_.reset();
+   if (host_window_created_ && browser_) {
+     // Results in a call to BrowserDestroyed().
+     AlloyBrowserHostImpl::FromBaseChecked(browser_.get())->WindowDestroyed();
+@@ -196,6 +291,22 @@ views::Widget* CefBrowserPlatformDelegateNativeLinux::GetWindowWidget() const {
  }
  
  void CefBrowserPlatformDelegateNativeLinux::SetFocus(bool setFocus) {
@@ -209,7 +241,7 @@ index 5e6fa150..ee347b54 100644
    if (!setFocus) {
      return;
    }
-@@ -274,6 +380,53 @@ void CefBrowserPlatformDelegateNativeLinux::SetWindowBounds(
+@@ -274,6 +385,53 @@ void CefBrowserPlatformDelegateNativeLinux::SetWindowBounds(
    }
  }
  
@@ -264,23 +296,25 @@ index 5e6fa150..ee347b54 100644
    char buff[] = "/tmp/CEFSourceXXXXXX";
    int fd = mkstemp(buff);
 diff --git i/libcef/browser/native/browser_platform_delegate_native_linux.h w/libcef/browser/native/browser_platform_delegate_native_linux.h
-index 0ddb09ad..7ea3edd3 100644
+index 0ddb09ad..89ea5058 100644
 --- i/libcef/browser/native/browser_platform_delegate_native_linux.h
 +++ w/libcef/browser/native/browser_platform_delegate_native_linux.h
-@@ -5,9 +5,12 @@
+@@ -5,9 +5,14 @@
  #ifndef CEF_LIBCEF_BROWSER_NATIVE_BROWSER_PLATFORM_DELEGATE_NATIVE_LINUX_H_
  #define CEF_LIBCEF_BROWSER_NATIVE_BROWSER_PLATFORM_DELEGATE_NATIVE_LINUX_H_
  
++#include <memory>
 +#include <optional>
 +
  #include "base/memory/raw_ptr.h"
  #include "base/memory/weak_ptr.h"
  #include "cef/libcef/browser/native/browser_platform_delegate_native_aura.h"
++#include "cef/libcef/browser/native/wayland_util_linux.h"
 +#include "components/viz/common/surfaces/frame_sink_id.h"
  #include "ui/base/ozone_buildflags.h"
  
  #if BUILDFLAG(SUPPORTS_OZONE_X11)
-@@ -31,6 +34,9 @@ class CefBrowserPlatformDelegateNativeLinux
+@@ -31,6 +36,9 @@ class CefBrowserPlatformDelegateNativeLinux
    void NotifyMoveOrResizeStarted() override;
    void SizeTo(int width, int height) override;
    void SetWindowBounds(const gfx::Rect& bounds) override;
@@ -290,7 +324,7 @@ index 0ddb09ad..7ea3edd3 100644
    void ViewText(const std::string& text) override;
    bool HandleKeyboardEvent(const input::NativeWebKeyboardEvent& event) override;
    CefEventHandle GetEventHandle(
-@@ -50,6 +56,11 @@ class CefBrowserPlatformDelegateNativeLinux
+@@ -50,6 +58,15 @@ class CefBrowserPlatformDelegateNativeLinux
  #if CEF_API_ADDED(CEF_NEXT)
    bool CreateWaylandHostWindow(const gfx::Rect& rect);
    void OnWidgetDeleted(base::OnceClosure clear_widget);
@@ -299,9 +333,27 @@ index 0ddb09ad..7ea3edd3 100644
 +
 +  // This browser's compositor, while SetWindowlessFrameRate() throttles it.
 +  std::optional<viz::FrameSinkId> throttled_sink_;
++
++  // The client's surface, registered with Ozone while the browser is
++  // embedded in it (see CreateWaylandHostWindow()).
++  std::unique_ptr<cef_wayland::ScopedParentSurface> wayland_parent_;
  #endif
  
    // True if the host window has been created.
+diff --git i/libcef/browser/native/wayland_util_linux.h w/libcef/browser/native/wayland_util_linux.h
+index a94b591e..d18b0324 100644
+--- i/libcef/browser/native/wayland_util_linux.h
++++ w/libcef/browser/native/wayland_util_linux.h
+@@ -22,7 +22,8 @@ bool HasUsableParent(const CefWindowInfo& window_info);
+ 
+ // Names the client's surface with a gfx::AcceleratedWidget, which is how a
+ // parent is passed to views. Ozone resolves it while the widget is
+-// initialized, so it only needs to outlive views::Widget::Init().
++// initialized; while it lasts, Ozone also keeps which of the client's
++// surfaces has the keyboard, so an embedded browser keeps it for its life.
+ class ScopedParentSurface {
+  public:
+   ScopedParentSurface(cef_wayland_surface_handle_t parent,
 diff --git i/patch/patch.cfg w/patch/patch.cfg
 index 1a029ac8..f5cc952b 100644
 --- i/patch/patch.cfg
@@ -322,10 +374,10 @@ index 1a029ac8..f5cc952b 100644
  ]
 diff --git i/patch/patches/wayland_embed_brwsr.patch w/patch/patches/wayland_embed_brwsr.patch
 new file mode 100644
-index 00000000..bb030a99
+index 00000000..d445c31b
 --- /dev/null
 +++ w/patch/patches/wayland_embed_brwsr.patch
-@@ -0,0 +1,288 @@
+@@ -0,0 +1,337 @@
 +diff --git ui/ozone/platform/wayland/host/wayland_embedded_window.cc ui/ozone/platform/wayland/host/wayland_embedded_window.cc
 +index 2fa789d..194292e 100644
 +--- ui/ozone/platform/wayland/host/wayland_embedded_window.cc
@@ -614,3 +666,52 @@ index 00000000..bb030a99
 + 
 +   if (!image_format_hdr_)
 +     image_format_hdr_ = image_format_alpha_;
++diff --git ui/ozone/platform/wayland/host/wayland_window_manager.cc ui/ozone/platform/wayland/host/wayland_window_manager.cc
++--- ui/ozone/platform/wayland/host/wayland_window_manager.cc
+++++ ui/ozone/platform/wayland/host/wayland_window_manager.cc
++@@ -351,20 +351,33 @@
++ void WaylandWindowManager::RemoveForeignSurface(
++     gfx::AcceleratedWidget widget) {
++   auto it = foreign_surfaces_.find(widget);
++-  if (it != foreign_surfaces_.end()) {
++-    // The embedder is not required to send a wl_keyboard/zwp_text_input_v3
++-    // leave before destroying its surface, so these have to be released here
++-    // too, or they would dangle once it does.
++-    wl_surface* surface = it->second.get();
++-    if (keyboard_focused_foreign_surface_ == surface) {
++-      keyboard_focused_foreign_surface_ = nullptr;
++-    }
++-    if (text_input_focused_foreign_surface_ == surface) {
++-      text_input_focused_foreign_surface_ = nullptr;
+++  if (it == foreign_surfaces_.end()) {
+++    return;
+++  }
+++  wl_surface* surface = it->second.get();
+++  foreign_surfaces_.erase(it);
+++
+++  // Each browser embedded in a surface registers it. While another is still
+++  // registered, the surface is alive and keeps its focus: forgetting it
+++  // here would leave the other browsers without the keyboard until the
+++  // compositor's next wl_keyboard.enter, which comes only once the embedder's
+++  // window loses the keyboard and gets it back.
+++  for (const auto& [other_widget, other_surface] : foreign_surfaces_) {
+++    if (other_surface == surface) {
+++      return;
++     }
++-    foreign_xdg_surfaces_.erase(surface);
++   }
++-  foreign_surfaces_.erase(widget);
+++
+++  // The embedder is not required to send a wl_keyboard/zwp_text_input_v3
+++  // leave before destroying its surface, so these have to be released here
+++  // too, or they would dangle once it does.
+++  if (keyboard_focused_foreign_surface_ == surface) {
+++    keyboard_focused_foreign_surface_ = nullptr;
+++  }
+++  if (text_input_focused_foreign_surface_ == surface) {
+++    text_input_focused_foreign_surface_ = nullptr;
+++  }
+++  foreign_xdg_surfaces_.erase(surface);
++ }
++ 
++ wl_surface* WaylandWindowManager::GetForeignSurface(

@@ -17,5 +17,6 @@ variant_check() {
     grep -qs wl_subsurface_place_above "$SRC/ui/ozone/platform/wayland/host/wayland_embedded_window.cc" &&
     grep -qs brwsr-opaque-rgbx "$SRC/ui/ozone/platform/wayland/host/wayland_screen.cc" &&
     grep -qs brwsr-opaque-rgbx "$SRC/ui/ozone/platform/wayland/host/wayland_embedded_window.cc" &&
-    grep -qs brwsr-opaque-rgbx "$SRC/ui/ozone/platform/wayland/host/wayland_window.cc"
+    grep -qs brwsr-opaque-rgbx "$SRC/ui/ozone/platform/wayland/host/wayland_window.cc" &&
+    grep -qs "other_surface == surface" "$SRC/ui/ozone/platform/wayland/host/wayland_window_manager.cc"
 }

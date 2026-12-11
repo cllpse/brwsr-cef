@@ -30,8 +30,10 @@ the pull requests of patches/0001.
   window's contents are opaque, and frames without alpha are RGBX_8888
   where the compositor takes it (wayland_embed_brwsr.patch).
 - Buffer log: with BRWSR_LOG_BUFFERS set, each buffer Chromium gives the
-  compositor prints its DRM format and size on stderr, an experiment to see
-  whether the opaque format reaches it.
+  compositor prints its DRM format and size on stderr, each widget whether
+  it counts as transparent, and viz the format and alpha of its frame
+  buffers on each reshape: an experiment to see whether the opaque format
+  reaches the compositor, and if not, why.
 
 diff --git i/libcef/browser/alloy/alloy_browser_host_impl.cc w/libcef/browser/alloy/alloy_browser_host_impl.cc
 index 83bbddd5..e03b84ad 100644
@@ -324,10 +326,10 @@ index 1a029ac8..f5cc952b 100644
  ]
 diff --git i/patch/patches/wayland_embed_brwsr.patch w/patch/patches/wayland_embed_brwsr.patch
 new file mode 100644
-index 00000000..a1da6894
+index 00000000..188ff039
 --- /dev/null
 +++ w/patch/patches/wayland_embed_brwsr.patch
-@@ -0,0 +1,275 @@
+@@ -0,0 +1,330 @@
 +diff --git ui/ozone/platform/wayland/host/wayland_embedded_window.cc ui/ozone/platform/wayland/host/wayland_embedded_window.cc
 +index 2fa789d..194292e 100644
 +--- ui/ozone/platform/wayland/host/wayland_embedded_window.cc
@@ -603,3 +605,58 @@ index 00000000..a1da6894
 +   // Params will be destroyed immediately if create_immed is available.
 +   // Otherwise, they will be destroyed after Wayland notifies a new buffer is
 +   // created or failed to be created.
++diff --git components/viz/service/display/direct_renderer.cc components/viz/service/display/direct_renderer.cc
++index 524d48f..7f13f70 100644
++--- components/viz/service/display/direct_renderer.cc
+++++ components/viz/service/display/direct_renderer.cc
++@@ -8,6 +8,8 @@
++ #include <stddef.h>
++ 
++ #include <algorithm>
+++#include <cstdio>
+++#include <cstdlib>
++ #include <utility>
++ #include <vector>
++ 
++@@ -346,6 +348,15 @@ void DirectRenderer::DrawFrame(
++     next_frame_needs_full_frame_redraw_ = false;
++     reshape_params_ = reshape_params;
++     reshape_display_transform_ = display_transform;
+++    // brwsr: with BRWSR_LOG_BUFFERS set, the frame buffers' format and alpha
+++    // on each reshape (an experiment).
+++    static const bool log_buffers = getenv("BRWSR_LOG_BUFFERS") != nullptr;
+++    if (log_buffers) {
+++      fprintf(stderr, "brwsr-reshape: %s %dx%d transparent_background=%d\n",
+++              reshape_params.format.ToString().c_str(),
+++              reshape_params.size.width(), reshape_params.size.height(),
+++              root_render_pass->has_transparent_background ? 1 : 0);
+++    }
++     Reshape(reshape_params);
++ #if BUILDFLAG(IS_APPLE)
++     // For Mac, all render passes will be promoted to CALayer, the redraw full
++diff --git ui/views/widget/desktop_aura/desktop_native_widget_aura.cc ui/views/widget/desktop_aura/desktop_native_widget_aura.cc
++index a007cf3..697a4f4 100644
++--- ui/views/widget/desktop_aura/desktop_native_widget_aura.cc
+++++ ui/views/widget/desktop_aura/desktop_native_widget_aura.cc
++@@ -4,6 +4,8 @@
++ 
++ #include "ui/views/widget/desktop_aura/desktop_native_widget_aura.h"
++ 
+++#include <cstdio>
+++#include <cstdlib>
++ #include <memory>
++ #include <string_view>
++ #include <utility>
++@@ -564,6 +566,12 @@ void DesktopNativeWidgetAura::UpdateWindowTransparency() {
++ 
++   const bool transparent =
++       desktop_window_tree_host_->ShouldWindowContentsBeTransparent();
+++  // brwsr: with BRWSR_LOG_BUFFERS set, each widget's answer (an experiment).
+++  static const bool log_buffers = getenv("BRWSR_LOG_BUFFERS") != nullptr;
+++  if (log_buffers) {
+++    fprintf(stderr, "brwsr-transparency: widget %p transparent=%d\n",
+++            static_cast<void*>(this), transparent ? 1 : 0);
+++  }
++ 
++   auto* window_tree_host = desktop_window_tree_host_->AsWindowTreeHost();
++   window_tree_host->compositor()->SetBackgroundColor(

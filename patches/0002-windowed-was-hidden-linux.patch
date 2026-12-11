@@ -1,0 +1,70 @@
+CEF: hide a windowed browser on Linux with CefBrowserHost::WasHidden.
+
+WasHidden worked only for windowless browsers. A client that embeds a
+windowed browser in its own Wayland surface (patches/0001) can't hide the
+browser's subsurface, which isn't its own, so a background tab kept drawing
+and its page stayed visible. On Linux, WasHidden now hides or shows the
+browser's widget, which hides the page as a background tab's is.
+
+diff --git i/libcef/browser/alloy/alloy_browser_host_impl.cc w/libcef/browser/alloy/alloy_browser_host_impl.cc
+index 83bbddd5..e03b84ad 100644
+--- i/libcef/browser/alloy/alloy_browser_host_impl.cc
++++ w/libcef/browser/alloy/alloy_browser_host_impl.cc
+@@ -358,10 +358,14 @@ void AlloyBrowserHostImpl::WasResized() {
+ }
+ 
+ void AlloyBrowserHostImpl::WasHidden(bool hidden) {
++#if !BUILDFLAG(IS_LINUX)
++  // On Linux, a windowed browser hides with its window (see
++  // CefBrowserPlatformDelegateNativeLinux::WasHidden).
+   if (!IsWindowless()) {
+     DCHECK(false) << "Window rendering is not disabled";
+     return;
+   }
++#endif
+ 
+   if (!CEF_CURRENTLY_ON_UIT()) {
+     CEF_POST_TASK(CEF_UIT,
+diff --git i/libcef/browser/native/browser_platform_delegate_native_linux.cc w/libcef/browser/native/browser_platform_delegate_native_linux.cc
+index 5e6fa150..3e3fdfd6 100644
+--- i/libcef/browser/native/browser_platform_delegate_native_linux.cc
++++ w/libcef/browser/native/browser_platform_delegate_native_linux.cc
+@@ -274,6 +274,25 @@ void CefBrowserPlatformDelegateNativeLinux::SetWindowBounds(
+   }
+ }
+ 
++void CefBrowserPlatformDelegateNativeLinux::WasHidden(bool hidden) {
++  // A windowed browser hides with its window, and its page is then hidden as
++  // a background tab's is. A client that embeds it in its own Wayland surface
++  // (see #2804) can't hide it otherwise: the browser's subsurface isn't the
++  // client's.
++  if (!window_widget_) {
++    return;
++  }
++  if (hidden) {
++    window_widget_->Hide();
++  } else {
++    window_widget_->ShowInactive();
++  }
++}
++
++bool CefBrowserPlatformDelegateNativeLinux::IsHidden() const {
++  return !window_widget_ || !window_widget_->IsVisible();
++}
++
+ void CefBrowserPlatformDelegateNativeLinux::ViewText(const std::string& text) {
+   char buff[] = "/tmp/CEFSourceXXXXXX";
+   int fd = mkstemp(buff);
+diff --git i/libcef/browser/native/browser_platform_delegate_native_linux.h w/libcef/browser/native/browser_platform_delegate_native_linux.h
+index 0ddb09ad..6bf60057 100644
+--- i/libcef/browser/native/browser_platform_delegate_native_linux.h
++++ w/libcef/browser/native/browser_platform_delegate_native_linux.h
+@@ -31,6 +31,8 @@ class CefBrowserPlatformDelegateNativeLinux
+   void NotifyMoveOrResizeStarted() override;
+   void SizeTo(int width, int height) override;
+   void SetWindowBounds(const gfx::Rect& bounds) override;
++  void WasHidden(bool hidden) override;
++  bool IsHidden() const override;
+   void ViewText(const std::string& text) override;
+   bool HandleKeyboardEvent(const input::NativeWebKeyboardEvent& event) override;
+   CefEventHandle GetEventHandle(

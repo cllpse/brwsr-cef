@@ -23,19 +23,13 @@ the pull requests of patches/0001.
   little.
 - Opaque frames: on Wayland, every window's contents count as transparent,
   so its compositor draws each frame with alpha, and frames without alpha
-  are RGBA_8888 all the same (crbug.com/40719968). A compositor may go by a
+  are RGBA_8888 all the same (crbug.com/40719968), also in the color
+  spaces a window gets from color management. A compositor may go by a
   subsurface's buffer format rather than its opaque region: Hyprland
   blurred behind the embedded page on every frame, three times its cost
   for brwsr's own surfaces. With --brwsr-opaque-rgbx, an opaque embedded
   window's contents are opaque, and frames without alpha are RGBX_8888
-  where the compositor takes it: in the screen's formats, and in those a
-  window gets from color management, with or without HDR, which had
-  RGBA_8888 for all (wayland_embed_brwsr.patch).
-- Buffer log: with BRWSR_LOG_BUFFERS set, each buffer Chromium gives the
-  compositor prints its DRM format and size on stderr, each widget whether
-  it counts as transparent, and viz the format and alpha of its frame
-  buffers on each reshape: an experiment to see whether the opaque format
-  reaches the compositor, and if not, why.
+  where the compositor takes it (wayland_embed_brwsr.patch).
 
 diff --git i/libcef/browser/alloy/alloy_browser_host_impl.cc w/libcef/browser/alloy/alloy_browser_host_impl.cc
 index 83bbddd5..e03b84ad 100644
@@ -328,10 +322,10 @@ index 1a029ac8..f5cc952b 100644
  ]
 diff --git i/patch/patches/wayland_embed_brwsr.patch w/patch/patches/wayland_embed_brwsr.patch
 new file mode 100644
-index 00000000..44721b1a
+index 00000000..bb030a99
 --- /dev/null
 +++ w/patch/patches/wayland_embed_brwsr.patch
-@@ -0,0 +1,405 @@
+@@ -0,0 +1,288 @@
 +diff --git ui/ozone/platform/wayland/host/wayland_embedded_window.cc ui/ozone/platform/wayland/host/wayland_embedded_window.cc
 +index 2fa789d..194292e 100644
 +--- ui/ozone/platform/wayland/host/wayland_embedded_window.cc
@@ -620,120 +614,3 @@ index 00000000..44721b1a
 + 
 +   if (!image_format_hdr_)
 +     image_format_hdr_ = image_format_alpha_;
-+diff --git ui/ozone/platform/wayland/host/wayland_zwp_linux_dmabuf.cc ui/ozone/platform/wayland/host/wayland_zwp_linux_dmabuf.cc
-+index fcd4921..9ff65a0 100644
-+--- ui/ozone/platform/wayland/host/wayland_zwp_linux_dmabuf.cc
-++++ ui/ozone/platform/wayland/host/wayland_zwp_linux_dmabuf.cc
-+@@ -11,6 +11,8 @@
-+ #include <xf86drm.h>
-+ 
-+ #include <algorithm>
-++#include <cstdio>
-++#include <cstdlib>
-+ #include <cstring>
-+ 
-+ #include "base/files/scoped_file.h"
-+@@ -113,6 +115,19 @@ void WaylandZwpLinuxDmabuf::CreateBuffer(const base::ScopedFD& fd,
-+                                          uint32_t format,
-+                                          uint32_t planes_count,
-+                                          wl::OnRequestBufferCallback callback) {
-++  // brwsr: with BRWSR_LOG_BUFFERS set, each buffer's DRM format and size on
-++  // stderr, to see what the compositor is given (an experiment).
-++  static const bool log_buffers = getenv("BRWSR_LOG_BUFFERS") != nullptr;
-++  if (log_buffers) {
-++    fprintf(stderr, "brwsr-buffer: %c%c%c%c %dx%d planes=%u modifier=%#llx\n",
-++            static_cast<char>(format & 0xff),
-++            static_cast<char>((format >> 8) & 0xff),
-++            static_cast<char>((format >> 16) & 0xff),
-++            static_cast<char>((format >> 24) & 0xff), size.width(),
-++            size.height(), planes_count,
-++            static_cast<unsigned long long>(modifiers.empty() ? 0
-++                                                              : modifiers[0]));
-++  }
-+   // Params will be destroyed immediately if create_immed is available.
-+   // Otherwise, they will be destroyed after Wayland notifies a new buffer is
-+   // created or failed to be created.
-+diff --git components/viz/service/display/direct_renderer.cc components/viz/service/display/direct_renderer.cc
-+index 524d48f..7f13f70 100644
-+--- components/viz/service/display/direct_renderer.cc
-++++ components/viz/service/display/direct_renderer.cc
-+@@ -8,6 +8,8 @@
-+ #include <stddef.h>
-+ 
-+ #include <algorithm>
-++#include <cstdio>
-++#include <cstdlib>
-+ #include <utility>
-+ #include <vector>
-+ 
-+@@ -346,6 +348,15 @@ void DirectRenderer::DrawFrame(
-+     next_frame_needs_full_frame_redraw_ = false;
-+     reshape_params_ = reshape_params;
-+     reshape_display_transform_ = display_transform;
-++    // brwsr: with BRWSR_LOG_BUFFERS set, the frame buffers' format and alpha
-++    // on each reshape (an experiment).
-++    static const bool log_buffers = getenv("BRWSR_LOG_BUFFERS") != nullptr;
-++    if (log_buffers) {
-++      fprintf(stderr, "brwsr-reshape: %s %dx%d transparent_background=%d\n",
-++              reshape_params.format.ToString().c_str(),
-++              reshape_params.size.width(), reshape_params.size.height(),
-++              root_render_pass->has_transparent_background ? 1 : 0);
-++    }
-+     Reshape(reshape_params);
-+ #if BUILDFLAG(IS_APPLE)
-+     // For Mac, all render passes will be promoted to CALayer, the redraw full
-+diff --git ui/views/widget/desktop_aura/desktop_native_widget_aura.cc ui/views/widget/desktop_aura/desktop_native_widget_aura.cc
-+index a007cf3..697a4f4 100644
-+--- ui/views/widget/desktop_aura/desktop_native_widget_aura.cc
-++++ ui/views/widget/desktop_aura/desktop_native_widget_aura.cc
-+@@ -4,6 +4,8 @@
-+ 
-+ #include "ui/views/widget/desktop_aura/desktop_native_widget_aura.h"
-+ 
-++#include <cstdio>
-++#include <cstdlib>
-+ #include <memory>
-+ #include <string_view>
-+ #include <utility>
-+@@ -564,6 +566,12 @@ void DesktopNativeWidgetAura::UpdateWindowTransparency() {
-+ 
-+   const bool transparent =
-+       desktop_window_tree_host_->ShouldWindowContentsBeTransparent();
-++  // brwsr: with BRWSR_LOG_BUFFERS set, each widget's answer (an experiment).
-++  static const bool log_buffers = getenv("BRWSR_LOG_BUFFERS") != nullptr;
-++  if (log_buffers) {
-++    fprintf(stderr, "brwsr-transparency: widget %p transparent=%d\n",
-++            static_cast<void*>(this), transparent ? 1 : 0);
-++  }
-+ 
-+   auto* window_tree_host = desktop_window_tree_host_->AsWindowTreeHost();
-+   window_tree_host->compositor()->SetBackgroundColor(
-+diff --git ui/ozone/platform/wayland/host/wayland_wp_color_management_surface.cc ui/ozone/platform/wayland/host/wayland_wp_color_management_surface.cc
-+index 918236e..cb32609 100644
-+--- ui/ozone/platform/wayland/host/wayland_wp_color_management_surface.cc
-++++ ui/ozone/platform/wayland/host/wayland_wp_color_management_surface.cc
-+@@ -4,6 +4,7 @@
-+ 
-+ #include "ui/ozone/platform/wayland/host/wayland_wp_color_management_surface.h"
-+ 
-++#include "base/command_line.h"
-+ #include "base/functional/bind.h"
-+ #include "base/logging.h"
-+ #include "base/memory/scoped_refptr.h"
-+@@ -136,6 +137,16 @@ void WaylandWpColorManagementSurface::OnHdrEnabledChanged(bool hdr_enabled) {
-+   }
-+ 
-+   auto display_color_spaces = hdr_enabled ? display_color_spaces_ : nullptr;
-++  // brwsr: without HDR, the window got default color spaces, whose formats
-++  // are RGBA_8888 even for frames without alpha, whatever the screen picked.
-++  // With --brwsr-opaque-rgbx, it gets the screen's, and so its formats.
-++  auto* wayland_screen =
-++      connection_->wayland_output_manager()->wayland_screen();
-++  if (!display_color_spaces && wayland_screen &&
-++      base::CommandLine::ForCurrentProcess()->HasSwitch("brwsr-opaque-rgbx")) {
-++    display_color_spaces = base::MakeRefCounted<gfx::DisplayColorSpacesRef>(
-++        wayland_screen->GetPrimaryDisplay().GetColorSpaces());
-++  }
-+   root->OnDisplayColorSpacesChanged(
-+       display_color_spaces
-+           ? display_color_spaces

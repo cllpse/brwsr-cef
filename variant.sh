@@ -5,8 +5,9 @@
 
 # A name of its own for each build the spike compares, so a new build doesn't
 # replace the files of the release in use: wayland-embed is the first, before
-# the opaque frames, and wayland-embed-rgbx had only their format.
-VARIANT=wayland-embed-opaque
+# the opaque frames, wayland-embed-rgbx had only their format, and
+# wayland-embed-opaque had them without the buffer log.
+VARIANT=wayland-embed-buflog
 
 # What the release says about the variant.
 VARIANT_NOTES="With the open pull requests of chromiumembedded/cef#2804 (#4233, #4391, #4392, #4393), which embed windowed browsers in a Wayland application's own surfaces (CefSettings.wayland_display, cef_window_info_t.parent_wayland_surface and parent_xdg_surface, CefBrowserHost::SetWindowBounds), and what brwsr adds for embedded browsers on Linux: CefBrowserHost::WasHidden and SetFocus, subsurfaces under the application's own, and SetWindowlessFrameRate with each frame's damage reported, and opaque frames in RGBX_8888 with --brwsr-opaque-rgbx. An experiment, for brwsr; see patches/ for the exact diffs."

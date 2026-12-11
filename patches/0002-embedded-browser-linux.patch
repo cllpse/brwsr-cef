@@ -29,6 +29,9 @@ the pull requests of patches/0001.
   for brwsr's own surfaces. With --brwsr-opaque-rgbx, an opaque embedded
   window's contents are opaque, and frames without alpha are RGBX_8888
   where the compositor takes it (wayland_embed_brwsr.patch).
+- Buffer log: with BRWSR_LOG_BUFFERS set, each buffer Chromium gives the
+  compositor prints its DRM format and size on stderr, an experiment to see
+  whether the opaque format reaches it.
 
 diff --git i/libcef/browser/alloy/alloy_browser_host_impl.cc w/libcef/browser/alloy/alloy_browser_host_impl.cc
 index 83bbddd5..e03b84ad 100644
@@ -321,10 +324,10 @@ index 1a029ac8..f5cc952b 100644
  ]
 diff --git i/patch/patches/wayland_embed_brwsr.patch w/patch/patches/wayland_embed_brwsr.patch
 new file mode 100644
-index 00000000..b7e6a2ed
+index 00000000..a1da6894
 --- /dev/null
 +++ w/patch/patches/wayland_embed_brwsr.patch
-@@ -0,0 +1,242 @@
+@@ -0,0 +1,275 @@
 +diff --git ui/ozone/platform/wayland/host/wayland_embedded_window.cc ui/ozone/platform/wayland/host/wayland_embedded_window.cc
 +index 2fa789d..194292e 100644
 +--- ui/ozone/platform/wayland/host/wayland_embedded_window.cc
@@ -567,3 +570,36 @@ index 00000000..b7e6a2ed
 + 
 +   if (!image_format_hdr_)
 +     image_format_hdr_ = image_format_alpha_;
++diff --git ui/ozone/platform/wayland/host/wayland_zwp_linux_dmabuf.cc ui/ozone/platform/wayland/host/wayland_zwp_linux_dmabuf.cc
++index fcd4921..9ff65a0 100644
++--- ui/ozone/platform/wayland/host/wayland_zwp_linux_dmabuf.cc
+++++ ui/ozone/platform/wayland/host/wayland_zwp_linux_dmabuf.cc
++@@ -11,6 +11,8 @@
++ #include <xf86drm.h>
++ 
++ #include <algorithm>
+++#include <cstdio>
+++#include <cstdlib>
++ #include <cstring>
++ 
++ #include "base/files/scoped_file.h"
++@@ -113,6 +115,19 @@ void WaylandZwpLinuxDmabuf::CreateBuffer(const base::ScopedFD& fd,
++                                          uint32_t format,
++                                          uint32_t planes_count,
++                                          wl::OnRequestBufferCallback callback) {
+++  // brwsr: with BRWSR_LOG_BUFFERS set, each buffer's DRM format and size on
+++  // stderr, to see what the compositor is given (an experiment).
+++  static const bool log_buffers = getenv("BRWSR_LOG_BUFFERS") != nullptr;
+++  if (log_buffers) {
+++    fprintf(stderr, "brwsr-buffer: %c%c%c%c %dx%d planes=%u modifier=%#llx\n",
+++            static_cast<char>(format & 0xff),
+++            static_cast<char>((format >> 8) & 0xff),
+++            static_cast<char>((format >> 16) & 0xff),
+++            static_cast<char>((format >> 24) & 0xff), size.width(),
+++            size.height(), planes_count,
+++            static_cast<unsigned long long>(modifiers.empty() ? 0
+++                                                              : modifiers[0]));
+++  }
++   // Params will be destroyed immediately if create_immed is available.
++   // Otherwise, they will be destroyed after Wayland notifies a new buffer is
++   // created or failed to be created.

@@ -28,8 +28,8 @@ the pull requests of patches/0001.
   blurred behind the embedded page on every frame, three times its cost
   for brwsr's own surfaces. With --brwsr-opaque-rgbx, an opaque embedded
   window's contents are opaque, and frames without alpha are RGBX_8888
-  where the compositor takes it: in the screen's formats, and in a
-  window's under color management without HDR, which were the defaults,
+  where the compositor takes it: in the screen's formats, and in those a
+  window gets from color management, with or without HDR, which had
   RGBA_8888 for all (wayland_embed_brwsr.patch).
 - Buffer log: with BRWSR_LOG_BUFFERS set, each buffer Chromium gives the
   compositor prints its DRM format and size on stderr, each widget whether
@@ -328,10 +328,10 @@ index 1a029ac8..f5cc952b 100644
  ]
 diff --git i/patch/patches/wayland_embed_brwsr.patch w/patch/patches/wayland_embed_brwsr.patch
 new file mode 100644
-index 00000000..e4f69798
+index 00000000..44721b1a
 --- /dev/null
 +++ w/patch/patches/wayland_embed_brwsr.patch
-@@ -0,0 +1,359 @@
+@@ -0,0 +1,405 @@
 +diff --git ui/ozone/platform/wayland/host/wayland_embedded_window.cc ui/ozone/platform/wayland/host/wayland_embedded_window.cc
 +index 2fa789d..194292e 100644
 +--- ui/ozone/platform/wayland/host/wayland_embedded_window.cc
@@ -457,10 +457,56 @@ index 00000000..e4f69798
 + 
 +   // Whether the embedder last asked this window to be active, through
 +diff --git ui/ozone/platform/wayland/host/wayland_window.cc ui/ozone/platform/wayland/host/wayland_window.cc
-+index 20f32e4..e9ddde1 100644
++index 20f32e4..926b615 100644
 +--- ui/ozone/platform/wayland/host/wayland_window.cc
 ++++ ui/ozone/platform/wayland/host/wayland_window.cc
-+@@ -1226,6 +1226,8 @@ bool WaylandWindow::CommitOverlays(
++@@ -14,6 +14,9 @@
++ 
++ #include "base/auto_reset.h"
++ #include "base/functional/bind.h"
+++#include "base/command_line.h"
+++#include "components/viz/common/resources/shared_image_format.h"
+++#include "ui/gfx/display_color_spaces.h"
++ #include "base/logging.h"
++ #include "base/memory/scoped_refptr.h"
++ #include "base/notimplemented.h"
++@@ -541,6 +544,35 @@ void WaylandWindow::OnFontScaleFactorChanged() {
++ 
++ void WaylandWindow::OnDisplayColorSpacesChanged(
++     scoped_refptr<gfx::DisplayColorSpacesRef> display_color_spaces) {
+++  // brwsr: color spaces from color management, with or without HDR, have
+++  // RGBA_8888 for frames without alpha, whatever the screen picked. With
+++  // --brwsr-opaque-rgbx and a screen that picked RGBX_8888, they get it too.
+++  auto* screen = connection_->wayland_output_manager()->wayland_screen();
+++  if (display_color_spaces && screen &&
+++      base::CommandLine::ForCurrentProcess()->HasSwitch("brwsr-opaque-rgbx") &&
+++      screen->GetPrimaryDisplay().GetColorSpaces().GetOutputFormat(
+++          gfx::ContentColorUsage::kSRGB, /*needs_alpha=*/false) ==
+++          viz::SinglePlaneFormat::kRGBX_8888) {
+++    gfx::DisplayColorSpaces color_spaces =
+++        display_color_spaces->color_spaces();
+++    bool changed = false;
+++    for (auto usage :
+++         {gfx::ContentColorUsage::kSRGB, gfx::ContentColorUsage::kWideColorGamut,
+++          gfx::ContentColorUsage::kHDR}) {
+++      if (color_spaces.GetOutputFormat(usage, /*needs_alpha=*/false) ==
+++          viz::SinglePlaneFormat::kRGBA_8888) {
+++        color_spaces.SetOutputColorSpaceAndFormat(
+++            usage, /*needs_alpha=*/false,
+++            color_spaces.GetOutputColorSpace(usage, /*needs_alpha=*/false),
+++            viz::SinglePlaneFormat::kRGBX_8888);
+++        changed = true;
+++      }
+++    }
+++    if (changed) {
+++      display_color_spaces =
+++          base::MakeRefCounted<gfx::DisplayColorSpacesRef>(color_spaces);
+++    }
+++  }
++   delegate_->OnDisplayColorSpacesChanged(std::move(display_color_spaces));
++ }
++ 
++@@ -1226,6 +1258,8 @@ bool WaylandWindow::CommitOverlays(
 +     return true;
 +   }
 + 

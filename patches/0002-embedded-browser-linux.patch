@@ -28,7 +28,9 @@ the pull requests of patches/0001.
   blurred behind the embedded page on every frame, three times its cost
   for brwsr's own surfaces. With --brwsr-opaque-rgbx, an opaque embedded
   window's contents are opaque, and frames without alpha are RGBX_8888
-  where the compositor takes it (wayland_embed_brwsr.patch).
+  where the compositor takes it: in the screen's formats, and in a
+  window's under color management without HDR, which were the defaults,
+  RGBA_8888 for all (wayland_embed_brwsr.patch).
 - Buffer log: with BRWSR_LOG_BUFFERS set, each buffer Chromium gives the
   compositor prints its DRM format and size on stderr, each widget whether
   it counts as transparent, and viz the format and alpha of its frame
@@ -326,10 +328,10 @@ index 1a029ac8..f5cc952b 100644
  ]
 diff --git i/patch/patches/wayland_embed_brwsr.patch w/patch/patches/wayland_embed_brwsr.patch
 new file mode 100644
-index 00000000..188ff039
+index 00000000..e4f69798
 --- /dev/null
 +++ w/patch/patches/wayland_embed_brwsr.patch
-@@ -0,0 +1,330 @@
+@@ -0,0 +1,359 @@
 +diff --git ui/ozone/platform/wayland/host/wayland_embedded_window.cc ui/ozone/platform/wayland/host/wayland_embedded_window.cc
 +index 2fa789d..194292e 100644
 +--- ui/ozone/platform/wayland/host/wayland_embedded_window.cc
@@ -660,3 +662,32 @@ index 00000000..188ff039
 + 
 +   auto* window_tree_host = desktop_window_tree_host_->AsWindowTreeHost();
 +   window_tree_host->compositor()->SetBackgroundColor(
++diff --git ui/ozone/platform/wayland/host/wayland_wp_color_management_surface.cc ui/ozone/platform/wayland/host/wayland_wp_color_management_surface.cc
++index 918236e..cb32609 100644
++--- ui/ozone/platform/wayland/host/wayland_wp_color_management_surface.cc
+++++ ui/ozone/platform/wayland/host/wayland_wp_color_management_surface.cc
++@@ -4,6 +4,7 @@
++ 
++ #include "ui/ozone/platform/wayland/host/wayland_wp_color_management_surface.h"
++ 
+++#include "base/command_line.h"
++ #include "base/functional/bind.h"
++ #include "base/logging.h"
++ #include "base/memory/scoped_refptr.h"
++@@ -136,6 +137,16 @@ void WaylandWpColorManagementSurface::OnHdrEnabledChanged(bool hdr_enabled) {
++   }
++ 
++   auto display_color_spaces = hdr_enabled ? display_color_spaces_ : nullptr;
+++  // brwsr: without HDR, the window got default color spaces, whose formats
+++  // are RGBA_8888 even for frames without alpha, whatever the screen picked.
+++  // With --brwsr-opaque-rgbx, it gets the screen's, and so its formats.
+++  auto* wayland_screen =
+++      connection_->wayland_output_manager()->wayland_screen();
+++  if (!display_color_spaces && wayland_screen &&
+++      base::CommandLine::ForCurrentProcess()->HasSwitch("brwsr-opaque-rgbx")) {
+++    display_color_spaces = base::MakeRefCounted<gfx::DisplayColorSpacesRef>(
+++        wayland_screen->GetPrimaryDisplay().GetColorSpaces());
+++  }
++   root->OnDisplayColorSpacesChanged(
++       display_color_spaces
++           ? display_color_spaces

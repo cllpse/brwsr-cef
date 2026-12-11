@@ -6,7 +6,7 @@
 VARIANT=wayland-embed
 
 # What the release says about the variant.
-VARIANT_NOTES="With the open pull requests of chromiumembedded/cef#2804 (#4233, #4391, #4392, #4393), which embed windowed browsers in a Wayland application's own surfaces (CefSettings.wayland_display, cef_window_info_t.parent_wayland_surface and parent_xdg_surface, CefBrowserHost::SetWindowBounds), and CefBrowserHost::WasHidden for windowed browsers on Linux. An experiment, for brwsr; see patches/ for the exact diffs."
+VARIANT_NOTES="With the open pull requests of chromiumembedded/cef#2804 (#4233, #4391, #4392, #4393), which embed windowed browsers in a Wayland application's own surfaces (CefSettings.wayland_display, cef_window_info_t.parent_wayland_surface and parent_xdg_surface, CefBrowserHost::SetWindowBounds), and CefBrowserHost::WasHidden and SetFocus for embedded browsers on Linux. An experiment, for brwsr; see patches/ for the exact diffs."
 
 # CEF's patcher only warns when a patch to Chromium fails: the build checks
 # here, once CEF has patched Chromium, that the variant's patch is in.

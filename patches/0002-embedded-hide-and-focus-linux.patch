@@ -1,10 +1,17 @@
-CEF: hide a windowed browser on Linux with CefBrowserHost::WasHidden.
+CEF: hide and focus a windowed browser embedded on Wayland.
 
 WasHidden worked only for windowless browsers. A client that embeds a
 windowed browser in its own Wayland surface (patches/0001) can't hide the
 browser's subsurface, which isn't its own, so a background tab kept drawing
 and its page stayed visible. On Linux, WasHidden now hides or shows the
 browser's widget, which hides the page as a background tab's is.
+
+SetFocus(false) did nothing on Linux, and SetFocus(true) gave the page focus
+but not the keyboard. Embedded, the browser has the keyboard while its widget
+is active, and the compositor gives the keyboard to the client's surface: the
+client has to hand it on and take it back, or a click into its own text field
+leaves the keys going to the page as well. SetFocus now activates or
+deactivates the widget of an embedded browser.
 
 diff --git i/libcef/browser/alloy/alloy_browser_host_impl.cc w/libcef/browser/alloy/alloy_browser_host_impl.cc
 index 83bbddd5..e03b84ad 100644
@@ -26,10 +33,33 @@ index 83bbddd5..e03b84ad 100644
    if (!CEF_CURRENTLY_ON_UIT()) {
      CEF_POST_TASK(CEF_UIT,
 diff --git i/libcef/browser/native/browser_platform_delegate_native_linux.cc w/libcef/browser/native/browser_platform_delegate_native_linux.cc
-index 5e6fa150..3e3fdfd6 100644
+index 5e6fa150..38b90e1d 100644
 --- i/libcef/browser/native/browser_platform_delegate_native_linux.cc
 +++ w/libcef/browser/native/browser_platform_delegate_native_linux.cc
-@@ -274,6 +274,25 @@ void CefBrowserPlatformDelegateNativeLinux::SetWindowBounds(
+@@ -196,6 +196,22 @@ views::Widget* CefBrowserPlatformDelegateNativeLinux::GetWindowWidget() const {
+ }
+ 
+ void CefBrowserPlatformDelegateNativeLinux::SetFocus(bool setFocus) {
++#if CEF_API_ADDED(CEF_NEXT)
++  // Embedded in a client's Wayland surface, the browser has the keyboard
++  // while its widget is active (see WaylandEmbeddedWindow). The compositor
++  // gives the keyboard to the client's surface, so the client gives it to
++  // the browser and takes it back, with the rest of its own focus: without
++  // that, a click into the client's own text field leaves the keys going to
++  // the page as well.
++  if (window_widget_ && window_info_.parent_wayland_surface) {
++    if (setFocus) {
++      window_widget_->Activate();
++    } else {
++      window_widget_->Deactivate();
++    }
++  }
++#endif  // CEF_API_ADDED(CEF_NEXT)
++
+   if (!setFocus) {
+     return;
+   }
+@@ -274,6 +290,25 @@ void CefBrowserPlatformDelegateNativeLinux::SetWindowBounds(
    }
  }
  

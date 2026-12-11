@@ -57,6 +57,15 @@ STATE_DIR="${RUNNER_TEMP:-/tmp}/cef-state"
 DIST_DIR="${RUNNER_TEMP:-/tmp}/cef-distrib"
 OBJECTS_DIR="${RUNNER_TEMP:-/tmp}/cef-objects"
 
+# A branch that builds a variant of CEF says so in variant.sh: its name, the
+# patches of patches/ to CEF's tree, and how to check they reached Chromium.
+# Its releases are tagged <version>-<VARIANT>; main builds CEF as it is.
+VARIANT=""
+VARIANT_NOTES=""
+variant_check() { :; }
+# shellcheck source=/dev/null
+if [[ -f "$ROOT/variant.sh" ]]; then source "$ROOT/variant.sh"; fi
+
 # Test data that CEF never builds, dropped after configuring to shrink the tree
 # that every job packs and unpacks (see prune).
 PRUNE_DIRS="third_party/blink/web_tests chrome/test/data content/test/data"
@@ -198,6 +207,7 @@ print_config() {
   echo "Archive:    $DIST_NAME.tar.bz2"
   echo "GN_DEFINES: $(gn_defines)"
   echo "Objects:    $OBJECTS_NAME"
+  echo "Variant:    ${VARIANT:-none}"
 }
 
 prepare() {
@@ -231,6 +241,7 @@ fetch() {
   actual="$("$PY" "$SRC/cef/tools/cef_version.py" current | tr -d '\r')"
   [[ "$actual" == "$CEF_VERSION" ]] || fail "The checkout is CEF $actual, not $CEF_VERSION."
 
+  apply_variant
   platform_after_checkout
 
   # The output directory of the last build, which gn gen updates below.
@@ -242,6 +253,9 @@ fetch() {
   # one Release configuration.
   (cd "$SRC/cef" && env GN_DEFINES="$(gn_defines)" GN_OUT_CONFIGS="$OUT_CONFIG" \
     "$ARCH_ENV=1" "$PY" tools/gclient_hook.py)
+  if [[ -n "$VARIANT" ]]; then
+    variant_check || fail "The patches of the $VARIANT variant did not reach Chromium: see CEF's patcher in the log above."
+  fi
   cat "$OUT/args.gn"
   grep -q 'proprietary_codecs *= *true' "$OUT/args.gn" || fail "args.gn lacks proprietary_codecs = true."
   grep -q 'ffmpeg_branding *= *"Chrome"' "$OUT/args.gn" || fail "args.gn lacks ffmpeg_branding = \"Chrome\"."
@@ -259,6 +273,23 @@ fetch() {
   count_steps
   echo "Disk: $(disk)"
 }
+
+# The variant's patches to CEF's tree (variant.sh), applied before CEF patches
+# Chromium, since they may add patches of their own to patch/patch.cfg. They
+# are not committed: the version, which cef_version.py and make_distrib.py
+# read from git, stays the CEF_VERSION that names the archive.
+apply_variant() {
+  [[ -n "$VARIANT" ]] || return 0
+  local patch
+  for patch in "$ROOT"/patches/*.patch; do
+    echo "Applying $(basename "$patch") to CEF ($VARIANT)"
+    git -C "$SRC/cef" apply --whitespace=nowarn "$patch" ||
+      fail "$(basename "$patch") does not apply to CEF $CEF_VERSION."
+  done
+}
+
+# The tag of the release of a version: the version, with the variant's name.
+release_tag() { echo "$1${VARIANT:+-$VARIANT}"; }
 
 # What the objects depend on and ninja does not watch: the compilers, and the
 # headers that the compile commands take as the system's, which the depfiles
@@ -510,13 +541,14 @@ unpack() {
 # run lasts: the tag is made when the run starts, and publish makes the release
 # on it. The build goes on without it, which leaves the release to make by hand.
 tag_version() {
-  local repo="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
-  if [[ -n "$(git ls-remote "$repo" "refs/tags/$CEF_VERSION")" ]]; then
-    echo "The tag $CEF_VERSION is there already."
-  elif gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$CEF_VERSION" -f sha="$GITHUB_SHA" > /dev/null; then
-    echo "Tagged $GITHUB_SHA with $CEF_VERSION."
+  local repo="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" tag
+  tag="$(release_tag "$CEF_VERSION")"
+  if [[ -n "$(git ls-remote "$repo" "refs/tags/$tag")" ]]; then
+    echo "The tag $tag is there already."
+  elif gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" > /dev/null; then
+    echo "Tagged $GITHUB_SHA with $tag."
   else
-    echo "::warning title=No tag $CEF_VERSION::GitHub refused the tag, which the release of this run needs: push it on $GITHUB_SHA by hand, then run Publish CEF with this run's id."
+    echo "::warning title=No tag $tag::GitHub refused the tag, which the release of this run needs: push it on $GITHUB_SHA by hand, then run Publish CEF with this run's id."
   fi
 }
 
@@ -524,7 +556,7 @@ tag_version() {
 # platform there), or adds them to it. Its tag is their CEF version, read from
 # their names: the build may have been given another one than CEF_VERSION.
 publish() {
-  local files=() file version="" name this notes target
+  local files=() file version="" name this notes target tag title
   while IFS= read -r file; do files+=("$file"); done < <(find "$DIST_DIR" -type f -name 'cef_binary_*_minimal.*' | sort)
   (( ${#files[@]} > 0 )) || fail "No distributions in $DIST_DIR."
   for file in "${files[@]}"; do
@@ -536,31 +568,33 @@ publish() {
     if [[ "$name" == *.sha256 ]]; then (cd "$(dirname "$file")" && sha256 -c "$name"); fi
   done
 
+  tag="$(release_tag "$version")"
+  title="CEF $version with proprietary codecs${VARIANT:+ ($VARIANT)}"
   notes="CEF $version, minimal distributions built from source with the proprietary codecs (H.264, AAC, HEVC) that the official builds leave out.
-
+${VARIANT_NOTES:+
+$VARIANT_NOTES
+}
 Each archive comes with its SHA-256 and the \`args.gn\` it was built with.
 
 H.264, AAC and HEVC are covered by patents in many countries: whoever distributes these binaries is responsible for the patent licences that apply to them.
 
 Built by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/${SOURCE_RUN_ID:-$GITHUB_RUN_ID}"
-  if gh release view "$version" > /dev/null 2>&1; then
-    gh release upload "$version" "${files[@]}" --clobber
-  elif [[ -n "$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "refs/tags/$version")" ]]; then
+  if gh release view "$tag" > /dev/null 2>&1; then
+    gh release upload "$tag" "${files[@]}" --clobber
+  elif [[ -n "$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "refs/tags/$tag")" ]]; then
     # Made by the tag stage when the run started: see tag_version.
-    gh release create "$version" "${files[@]}" --verify-tag \
-      --title "CEF $version with proprietary codecs" --notes "$notes"
+    gh release create "$tag" "${files[@]}" --verify-tag --title "$title" --notes "$notes"
   else
     # The commit that the build ran on, not the branch's head now.
     target="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/${SOURCE_RUN_ID:-$GITHUB_RUN_ID}" --jq .head_sha)"
-    gh release create "$version" "${files[@]}" --target "$target" \
-      --title "CEF $version with proprietary codecs" --notes "$notes"
+    gh release create "$tag" "${files[@]}" --target "$target" --title "$title" --notes "$notes"
   fi
   # GitHub renames some characters of asset names; "+" must survive. Right
   # after an upload, the API may still list the release without the new assets:
   # a missing one is looked for again a few times before failing.
   local assets missing attempt
   for attempt in 1 2 3 4 5; do
-    assets="$(gh release view "$version" --json assets --jq '.assets[].name')"
+    assets="$(gh release view "$tag" --json assets --jq '.assets[].name')"
     missing=""
     for file in "${files[@]}"; do
       grep -qxF "$(basename "$file")" <<< "$assets" || { missing="$(basename "$file")"; break; }
@@ -570,7 +604,7 @@ Built by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/${SOURCE_RUN_ID:-$GI
     echo "The release does not list $missing yet; looking again in $(( attempt * 5 ))s."
     sleep $(( attempt * 5 ))
   done
-  echo "Published $version"
+  echo "Published $tag"
 }
 
 # Deletes the artifacts of the run whose name starts with $1.

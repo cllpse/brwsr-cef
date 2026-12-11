@@ -133,6 +133,17 @@ A job that failed (a lost runner, a network error) can also be run again alone w
 *Publish CEF* can be run by hand with a run id, to publish that run again.
 
 
+== Variants
+
+A branch can build a variant of CEF: CEF with patches of its own, such as pull requests that CEF hasn't merged.
+Its `variant.sh` names the variant, describes it for the release, and checks that the patches reached Chromium; its `patches/*.patch` apply to CEF's tree, before CEF applies its own patches to Chromium, so they may add patches to Chromium through CEF's `patch/patch.cfg`.
+They are applied without a commit, so the version, and the archives' names, stay those of the CEF they patch.
+Run *Build CEF* on the branch (*Use workflow from*); its release is tagged `<version>-<variant>`, beside main's.
+A variant's build starts from the objects of the last build of its CEF branch, and leaves its own for the next build, which rebuilds what the variant changed.
+
+The branch `wayland-embed` builds CEF with the open pull requests of https://github.com/chromiumembedded/cef/issues/2804[#2804], which embed windowed browsers in a Wayland application's own surfaces.
+
+
 == Moving to another version
 
 *Watch CEF* (link:.github/workflows/watch.yml[`watch.yml`]) has no schedule here; it runs by hand.

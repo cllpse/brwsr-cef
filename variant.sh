@@ -6,8 +6,11 @@
 VARIANT=wayland-embed
 
 # What the release says about the variant.
-VARIANT_NOTES="With the open pull requests of chromiumembedded/cef#2804 (#4233, #4391, #4392, #4393), which embed windowed browsers in a Wayland application's own surfaces (CefSettings.wayland_display, cef_window_info_t.parent_wayland_surface and parent_xdg_surface, CefBrowserHost::SetWindowBounds), and CefBrowserHost::WasHidden and SetFocus for embedded browsers on Linux. An experiment, for brwsr; see patches/ for the exact diffs."
+VARIANT_NOTES="With the open pull requests of chromiumembedded/cef#2804 (#4233, #4391, #4392, #4393), which embed windowed browsers in a Wayland application's own surfaces (CefSettings.wayland_display, cef_window_info_t.parent_wayland_surface and parent_xdg_surface, CefBrowserHost::SetWindowBounds), and what brwsr adds for embedded browsers on Linux: CefBrowserHost::WasHidden and SetFocus, subsurfaces under the application's own, and SetWindowlessFrameRate with each frame's damage reported. An experiment, for brwsr; see patches/ for the exact diffs."
 
 # CEF's patcher only warns when a patch to Chromium fails: the build checks
 # here, once CEF has patched Chromium, that the variant's patch is in.
-variant_check() { [[ -f "$SRC/ui/ozone/platform/wayland/wayland_embedder.h" ]]; }
+variant_check() {
+  grep -qs SetEmbeddedWindowFrameCallback "$SRC/ui/ozone/platform/wayland/wayland_embedder.h" &&
+    grep -qs wl_subsurface_place_above "$SRC/ui/ozone/platform/wayland/host/wayland_embedded_window.cc"
+}

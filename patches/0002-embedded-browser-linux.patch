@@ -1,0 +1,505 @@
+CEF: what brwsr needs of a windowed browser embedded on Wayland, beyond
+the pull requests of patches/0001.
+
+- Hiding: WasHidden worked only for windowless browsers, and the client
+  can't hide the browser's subsurface, which isn't its own: a background
+  tab kept drawing, and its page stayed visible. On Linux, WasHidden now
+  hides or shows the browser's widget, which hides the page as a
+  background tab's is.
+- Focus: SetFocus(false) did nothing on Linux, and SetFocus(true) gave the
+  page focus but not the keyboard. Embedded, the browser has the keyboard
+  while its widget is active, and the compositor gives the keyboard to the
+  client's surface, so the client hands it on and takes it back. SetFocus
+  now activates or deactivates an embedded browser's widget.
+- Stacking: Chromium put each embedded subsurface on top of its siblings,
+  over the client's own (a toolbar or a menu it draws over the page). It
+  now goes just above the parent (patch/patches/wayland_embed_brwsr.patch).
+- Frame rate: a windowed browser draws with the display. For an embedded
+  one, SetWindowlessFrameRate(n > 0) now throttles its compositor and its
+  pages' frame sinks to n frames a second, and n <= 0 lifts that. Each
+  frame it commits reaches the client as a "WaylandEmbeddedFrame" process
+  message from the browser process, with the share of the browser the
+  frame changed, so the client can lower the rate while frames change
+  little.
+
+diff --git i/libcef/browser/alloy/alloy_browser_host_impl.cc w/libcef/browser/alloy/alloy_browser_host_impl.cc
+index 83bbddd5..e03b84ad 100644
+--- i/libcef/browser/alloy/alloy_browser_host_impl.cc
++++ w/libcef/browser/alloy/alloy_browser_host_impl.cc
+@@ -358,10 +358,14 @@ void AlloyBrowserHostImpl::WasResized() {
+ }
+ 
+ void AlloyBrowserHostImpl::WasHidden(bool hidden) {
++#if !BUILDFLAG(IS_LINUX)
++  // On Linux, a windowed browser hides with its window (see
++  // CefBrowserPlatformDelegateNativeLinux::WasHidden).
+   if (!IsWindowless()) {
+     DCHECK(false) << "Window rendering is not disabled";
+     return;
+   }
++#endif
+ 
+   if (!CEF_CURRENTLY_ON_UIT()) {
+     CEF_POST_TASK(CEF_UIT,
+diff --git i/libcef/browser/native/browser_platform_delegate_native_linux.cc w/libcef/browser/native/browser_platform_delegate_native_linux.cc
+index 5e6fa150..ee347b54 100644
+--- i/libcef/browser/native/browser_platform_delegate_native_linux.cc
++++ w/libcef/browser/native/browser_platform_delegate_native_linux.cc
+@@ -4,7 +4,14 @@
+ 
+ #include "cef/libcef/browser/native/browser_platform_delegate_native_linux.h"
+ 
++#include <algorithm>
++#include <vector>
++
++#include "base/containers/flat_map.h"
++#include "base/functional/bind.h"
+ #include "base/no_destructor.h"
++#include "base/time/time.h"
++#include "cef/include/cef_process_message.h"
+ #include "cef/libcef/browser/alloy/alloy_browser_host_impl.h"
+ #include "cef/libcef/browser/browser_host_base.h"
+ #include "cef/libcef/browser/context.h"
+@@ -14,9 +21,14 @@
+ #include "cef/libcef/browser/native/wayland_util_linux.h"
+ #include "cef/libcef/browser/thread_util.h"
+ #include "components/input/native_web_keyboard_event.h"
++#include "components/viz/host/host_frame_sink_manager.h"
++#include "content/browser/compositor/surface_utils.h"
+ #include "content/browser/renderer_host/render_widget_host_impl.h"
+ #include "content/public/browser/render_view_host.h"
+ #include "third_party/blink/public/mojom/renderer_preferences.mojom.h"
++#include "ui/aura/window.h"
++#include "ui/aura/window_tree_host.h"
++#include "ui/compositor/compositor.h"
+ #include "ui/display/screen.h"
+ #include "ui/gfx/font_render_params.h"
+ #include "ui/gfx/geometry/rect_conversions.h"
+@@ -27,6 +39,39 @@
+ #include "ui/views/widget/desktop_aura/desktop_window_tree_host_linux.h"
+ #endif
+ 
++#if BUILDFLAG(SUPPORTS_OZONE_WAYLAND)
++#include "ui/ozone/platform/wayland/wayland_embedder.h"
++#endif
++
++#if CEF_API_ADDED(CEF_NEXT)
++namespace {
++
++// The compositors of embedded browsers drawn below the display's rate, with
++// their frame intervals. HostFrameSinkManager::Throttle() replaces the whole
++// set each time, so it's kept here for all browsers.
++base::flat_map<viz::FrameSinkId, base::TimeDelta>& ThrottledSinks() {
++  static base::NoDestructor<base::flat_map<viz::FrameSinkId, base::TimeDelta>>
++      sinks;
++  return *sinks;
++}
++
++void UpdateThrottledSinks() {
++  viz::HostFrameSinkManager* manager = content::GetHostFrameSinkManager();
++  if (!manager) {
++    return;
++  }
++  std::vector<viz::FrameSinkId> ids;
++  base::TimeDelta interval;
++  for (const auto& [id, sink_interval] : ThrottledSinks()) {
++    ids.push_back(id);
++    interval = std::max(interval, sink_interval);
++  }
++  manager->Throttle(ids, interval);
++}
++
++}  // namespace
++#endif  // CEF_API_ADDED(CEF_NEXT)
++
+ CefBrowserPlatformDelegateNativeLinux::CefBrowserPlatformDelegateNativeLinux(
+     const CefWindowInfo& window_info,
+     SkColor background_color)
+@@ -34,6 +79,9 @@ CefBrowserPlatformDelegateNativeLinux::CefBrowserPlatformDelegateNativeLinux(
+ 
+ void CefBrowserPlatformDelegateNativeLinux::BrowserDestroyed(
+     CefBrowserHostBase* browser) {
++#if CEF_API_ADDED(CEF_NEXT)
++  Unthrottle();
++#endif
+   CefBrowserPlatformDelegateNativeAura::BrowserDestroyed(browser);
+ 
+   if (host_window_created_) {
+@@ -156,9 +204,51 @@ bool CefBrowserPlatformDelegateNativeLinux::CreateWaylandHostWindow(
+   browser_->AddRef();
+ 
+   window_widget_->Show();
++
++#if BUILDFLAG(SUPPORTS_OZONE_WAYLAND)
++  // Each frame's damage, for the client (see OnEmbeddedFrame()).
++  aura::Window* native_window = window_widget_->GetNativeWindow();
++  if (native_window && native_window->GetHost()) {
++    ui::SetEmbeddedWindowFrameCallback(
++        native_window->GetHost()->GetAcceleratedWidget(),
++        base::BindRepeating(
++            &CefBrowserPlatformDelegateNativeLinux::OnEmbeddedFrame,
++            linux_weak_factory_.GetWeakPtr()));
++  }
++#endif
+   return true;
+ }
+ 
++void CefBrowserPlatformDelegateNativeLinux::OnEmbeddedFrame(float damage) {
++  // Until CEF has a handler method for it, a frame reaches the client as a
++  // process message from the browser process itself, named
++  // "WaylandEmbeddedFrame", whose one argument is the share of the browser
++  // the frame changed (0 to 1). A client can lower the browser's frame rate
++  // while frames change little (see SetWindowlessFrameRate()).
++  if (!browser_) {
++    return;
++  }
++  CefRefPtr<CefClient> client = browser_->GetClient();
++  CefRefPtr<CefFrame> frame = browser_->GetMainFrame();
++  if (!client || !frame) {
++    return;
++  }
++  CefRefPtr<CefProcessMessage> message =
++      CefProcessMessage::Create("WaylandEmbeddedFrame");
++  message->GetArgumentList()->SetDouble(0, damage);
++  client->OnProcessMessageReceived(browser_.get(), frame, PID_BROWSER,
++                                   message);
++}
++
++void CefBrowserPlatformDelegateNativeLinux::Unthrottle() {
++  if (!throttled_sink_) {
++    return;
++  }
++  ThrottledSinks().erase(*throttled_sink_);
++  throttled_sink_.reset();
++  UpdateThrottledSinks();
++}
++
+ void CefBrowserPlatformDelegateNativeLinux::OnWidgetDeleted(
+     base::OnceClosure clear_widget) {
+   std::move(clear_widget).Run();
+@@ -196,6 +286,22 @@ views::Widget* CefBrowserPlatformDelegateNativeLinux::GetWindowWidget() const {
+ }
+ 
+ void CefBrowserPlatformDelegateNativeLinux::SetFocus(bool setFocus) {
++#if CEF_API_ADDED(CEF_NEXT)
++  // Embedded in a client's Wayland surface, the browser has the keyboard
++  // while its widget is active (see WaylandEmbeddedWindow). The compositor
++  // gives the keyboard to the client's surface, so the client gives it to
++  // the browser and takes it back, with the rest of its own focus: without
++  // that, a click into the client's own text field leaves the keys going to
++  // the page as well.
++  if (window_widget_ && window_info_.parent_wayland_surface) {
++    if (setFocus) {
++      window_widget_->Activate();
++    } else {
++      window_widget_->Deactivate();
++    }
++  }
++#endif  // CEF_API_ADDED(CEF_NEXT)
++
+   if (!setFocus) {
+     return;
+   }
+@@ -274,6 +380,53 @@ void CefBrowserPlatformDelegateNativeLinux::SetWindowBounds(
+   }
+ }
+ 
++void CefBrowserPlatformDelegateNativeLinux::WasHidden(bool hidden) {
++  // A windowed browser hides with its window, and its page is then hidden as
++  // a background tab's is. A client that embeds it in its own Wayland surface
++  // (see #2804) can't hide it otherwise: the browser's subsurface isn't the
++  // client's.
++  if (!window_widget_) {
++    return;
++  }
++  if (hidden) {
++    window_widget_->Hide();
++  } else {
++    window_widget_->ShowInactive();
++  }
++}
++
++void CefBrowserPlatformDelegateNativeLinux::SetWindowlessFrameRate(
++    int frame_rate) {
++#if CEF_API_ADDED(CEF_NEXT)
++  // Embedded in a client's Wayland surface, a windowed browser draws with the
++  // display. A rate above 0 throttles it to that rate instead, its compositor
++  // and the frame sinks of its pages, and 0 or less lets it draw with the
++  // display again: a client can draw a page whose frames change little at a
++  // lower rate (see OnEmbeddedFrame()).
++  if (!window_widget_ || !window_info_.parent_wayland_surface) {
++    return;
++  }
++  if (frame_rate <= 0) {
++    Unthrottle();
++    return;
++  }
++  ui::Compositor* compositor = window_widget_->GetCompositor();
++  if (!compositor) {
++    return;
++  }
++  if (throttled_sink_ && *throttled_sink_ != compositor->frame_sink_id()) {
++    ThrottledSinks().erase(*throttled_sink_);
++  }
++  throttled_sink_ = compositor->frame_sink_id();
++  ThrottledSinks()[*throttled_sink_] = base::Hertz(frame_rate);
++  UpdateThrottledSinks();
++#endif  // CEF_API_ADDED(CEF_NEXT)
++}
++
++bool CefBrowserPlatformDelegateNativeLinux::IsHidden() const {
++  return !window_widget_ || !window_widget_->IsVisible();
++}
++
+ void CefBrowserPlatformDelegateNativeLinux::ViewText(const std::string& text) {
+   char buff[] = "/tmp/CEFSourceXXXXXX";
+   int fd = mkstemp(buff);
+diff --git i/libcef/browser/native/browser_platform_delegate_native_linux.h w/libcef/browser/native/browser_platform_delegate_native_linux.h
+index 0ddb09ad..7ea3edd3 100644
+--- i/libcef/browser/native/browser_platform_delegate_native_linux.h
++++ w/libcef/browser/native/browser_platform_delegate_native_linux.h
+@@ -5,9 +5,12 @@
+ #ifndef CEF_LIBCEF_BROWSER_NATIVE_BROWSER_PLATFORM_DELEGATE_NATIVE_LINUX_H_
+ #define CEF_LIBCEF_BROWSER_NATIVE_BROWSER_PLATFORM_DELEGATE_NATIVE_LINUX_H_
+ 
++#include <optional>
++
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/weak_ptr.h"
+ #include "cef/libcef/browser/native/browser_platform_delegate_native_aura.h"
++#include "components/viz/common/surfaces/frame_sink_id.h"
+ #include "ui/base/ozone_buildflags.h"
+ 
+ #if BUILDFLAG(SUPPORTS_OZONE_X11)
+@@ -31,6 +34,9 @@ class CefBrowserPlatformDelegateNativeLinux
+   void NotifyMoveOrResizeStarted() override;
+   void SizeTo(int width, int height) override;
+   void SetWindowBounds(const gfx::Rect& bounds) override;
++  void WasHidden(bool hidden) override;
++  bool IsHidden() const override;
++  void SetWindowlessFrameRate(int frame_rate) override;
+   void ViewText(const std::string& text) override;
+   bool HandleKeyboardEvent(const input::NativeWebKeyboardEvent& event) override;
+   CefEventHandle GetEventHandle(
+@@ -50,6 +56,11 @@ class CefBrowserPlatformDelegateNativeLinux
+ #if CEF_API_ADDED(CEF_NEXT)
+   bool CreateWaylandHostWindow(const gfx::Rect& rect);
+   void OnWidgetDeleted(base::OnceClosure clear_widget);
++  void OnEmbeddedFrame(float damage);
++  void Unthrottle();
++
++  // This browser's compositor, while SetWindowlessFrameRate() throttles it.
++  std::optional<viz::FrameSinkId> throttled_sink_;
+ #endif
+ 
+   // True if the host window has been created.
+diff --git i/patch/patch.cfg w/patch/patch.cfg
+index 1a029ac8..f5cc952b 100644
+--- i/patch/patch.cfg
++++ w/patch/patch.cfg
+@@ -945,4 +945,13 @@ patches = [
+     # https://github.com/chromiumembedded/cef/issues/2804
+     'name': 'ozone_wayland_embed_2804',
+   },
++  {
++    # brwsr's additions to ozone_wayland_embed_2804, applied after it:
++    # - An embedded window's subsurface goes just above its parent, under any
++    #   the embedder keeps above its page (a toolbar, a menu).
++    # - An embedded window reports the share of it each frame changed
++    #   (SetEmbeddedWindowFrameCallback()), so the embedder can draw pages
++    #   whose frames change little at a lower rate.
++    'name': 'wayland_embed_brwsr',
++  },
+ ]
+diff --git i/patch/patches/wayland_embed_brwsr.patch w/patch/patches/wayland_embed_brwsr.patch
+new file mode 100644
+index 00000000..b8c23322
+--- /dev/null
++++ w/patch/patches/wayland_embed_brwsr.patch
+@@ -0,0 +1,186 @@
++diff --git ui/ozone/platform/wayland/host/wayland_embedded_window.cc ui/ozone/platform/wayland/host/wayland_embedded_window.cc
++index 2fa789d..6369e7b 100644
++--- ui/ozone/platform/wayland/host/wayland_embedded_window.cc
+++++ ui/ozone/platform/wayland/host/wayland_embedded_window.cc
++@@ -4,12 +4,15 @@
++ 
++ #include "ui/ozone/platform/wayland/host/wayland_embedded_window.h"
++ 
+++#include <algorithm>
+++
++ #include "base/functional/bind.h"
++ #include "base/task/single_thread_task_runner.h"
++ #include "ui/display/display.h"
++ #include "ui/events/event.h"
++ #include "ui/events/types/event_type.h"
++ #include "ui/gfx/geometry/rect.h"
+++#include "ui/ozone/platform/wayland/common/wayland_overlay_config.h"
++ #include "ui/ozone/platform/wayland/host/wayland_connection.h"
++ #include "ui/ozone/platform/wayland/host/wayland_output_manager.h"
++ #include "ui/ozone/platform/wayland/host/wayland_screen.h"
++@@ -189,6 +192,11 @@ void WaylandEmbeddedWindow::Show(bool inactive) {
++   }
++ 
++   subsurface_ = root_surface()->CreateSubsurface(parent_surface_);
+++  // A new subsurface goes on top of its siblings, which would put it over any
+++  // the embedder keeps above its page, such as a toolbar or a menu it draws
+++  // over the browser: just above the parent instead, under all of those.
+++  // Applied with the parent's next commit, as the position is.
+++  wl_subsurface_place_above(subsurface_.get(), parent_surface_);
++   SetSubsurfacePosition();
++ 
++   // Frames are produced by this window's own compositor and must not wait for
++@@ -297,6 +305,29 @@ void WaylandEmbeddedWindow::UpdateWindowMask() {
++   root_surface()->set_opaque_region(region);
++ }
++ 
+++void WaylandEmbeddedWindow::OnCommitOverlays(
+++    const std::vector<wl::WaylandOverlayConfig>& overlays) {
+++  if (frame_callback_.is_null()) {
+++    return;
+++  }
+++  // Damage is in the root surface's pixels, as the window's size is; an empty
+++  // one means the plane didn't change.
+++  const gfx::Rect window(latched_state().size_px);
+++  const float area =
+++      static_cast<float>(window.width()) * static_cast<float>(window.height());
+++  if (area <= 0) {
+++    return;
+++  }
+++  float damaged = 0;
+++  for (const auto& overlay : overlays) {
+++    gfx::Rect damage = overlay.damage_region;
+++    damage.Intersect(window);
+++    damaged +=
+++        static_cast<float>(damage.width()) * static_cast<float>(damage.height());
+++  }
+++  frame_callback_.Run(std::min(1.f, damaged / area));
+++}
+++
++ void WaylandEmbeddedWindow::SetSubsurfacePosition() {
++   // Bounds are in UI coordinates, which are scaled by ui_scale, while the
++   // request takes surface-local coordinates of the parent.
++diff --git ui/ozone/platform/wayland/host/wayland_embedded_window.h ui/ozone/platform/wayland/host/wayland_embedded_window.h
++index 562077c..2bd5822 100644
++--- ui/ozone/platform/wayland/host/wayland_embedded_window.h
+++++ ui/ozone/platform/wayland/host/wayland_embedded_window.h
++@@ -5,6 +5,7 @@
++ #ifndef UI_OZONE_PLATFORM_WAYLAND_HOST_WAYLAND_EMBEDDED_WINDOW_H_
++ #define UI_OZONE_PLATFORM_WAYLAND_HOST_WAYLAND_EMBEDDED_WINDOW_H_
++ 
+++#include "base/functional/callback.h"
++ #include "base/memory/raw_ptr.h"
++ #include "base/memory/weak_ptr.h"
++ #include "ui/ozone/platform/wayland/host/wayland_window.h"
++@@ -49,6 +50,13 @@ class WaylandEmbeddedWindow final : public WaylandWindow {
++   void AckConfigure(uint32_t serial) override {}
++   base::WeakPtr<WaylandWindow> AsWeakPtr() override;
++   WaylandEmbeddedWindow* AsWaylandEmbeddedWindow() override;
+++  void OnCommitOverlays(
+++      const std::vector<wl::WaylandOverlayConfig>& overlays) override;
+++
+++  // See SetEmbeddedWindowFrameCallback() in wayland_embedder.h.
+++  void set_frame_callback(base::RepeatingCallback<void(float)> callback) {
+++    frame_callback_ = std::move(callback);
+++  }
++ 
++  private:
++   // WaylandWindow overrides:
++@@ -72,6 +80,8 @@ class WaylandEmbeddedWindow final : public WaylandWindow {
++ 
++   wl::Object<wl_subsurface> subsurface_;
++ 
+++  base::RepeatingCallback<void(float)> frame_callback_;
+++
++   bool active_ = false;
++ 
++   // Whether the embedder last asked this window to be active, through
++diff --git ui/ozone/platform/wayland/host/wayland_window.cc ui/ozone/platform/wayland/host/wayland_window.cc
++index 20f32e4..e9ddde1 100644
++--- ui/ozone/platform/wayland/host/wayland_window.cc
+++++ ui/ozone/platform/wayland/host/wayland_window.cc
++@@ -1226,6 +1226,8 @@ bool WaylandWindow::CommitOverlays(
++     return true;
++   }
++ 
+++  OnCommitOverlays(overlays);
+++
++   // Wayland submits from front to back. A simple reverse can avoid a full sort.
++   std::ranges::reverse(overlays);
++   if (!std::is_sorted(overlays.begin(), overlays.end(),
++diff --git ui/ozone/platform/wayland/host/wayland_window.h ui/ozone/platform/wayland/host/wayland_window.h
++index 699eb5a..584f636 100644
++--- ui/ozone/platform/wayland/host/wayland_window.h
+++++ ui/ozone/platform/wayland/host/wayland_window.h
++@@ -135,6 +135,10 @@ class WaylandWindow : public PlatformWindow,
++                       const gfx::FrameData& data,
++                       std::vector<wl::WaylandOverlayConfig>& overlays);
++ 
+++  // Called with each frame's planes, before CommitOverlays() commits them.
+++  virtual void OnCommitOverlays(
+++      const std::vector<wl::WaylandOverlayConfig>& overlays) {}
+++
++   void set_focus_client(FocusClient* focus_client) {
++     focus_client_ = focus_client;
++   }
++diff --git ui/ozone/platform/wayland/wayland_embedder.cc ui/ozone/platform/wayland/wayland_embedder.cc
++index 983450c..83a4a17 100644
++--- ui/ozone/platform/wayland/wayland_embedder.cc
+++++ ui/ozone/platform/wayland/wayland_embedder.cc
++@@ -6,7 +6,10 @@
++ 
++ #include <atomic>
++ 
+++#include "base/functional/callback.h"
++ #include "ui/ozone/platform/wayland/host/wayland_connection.h"
+++#include "ui/ozone/platform/wayland/host/wayland_embedded_window.h"
+++#include "ui/ozone/platform/wayland/host/wayland_window.h"
++ #include "ui/ozone/platform/wayland/host/wayland_window_manager.h"
++ 
++ namespace ui {
++@@ -60,4 +63,16 @@ void RegisterForeignXdgSurface(wl_surface* surface, xdg_surface* xdg_surface) {
++   }
++ }
++ 
+++void SetEmbeddedWindowFrameCallback(
+++    gfx::AcceleratedWidget widget,
+++    base::RepeatingCallback<void(float)> callback) {
+++  if (!g_connection) {
+++    return;
+++  }
+++  WaylandWindow* window = g_connection->window_manager()->GetWindow(widget);
+++  if (auto* embedded = window ? window->AsWaylandEmbeddedWindow() : nullptr) {
+++    embedded->set_frame_callback(std::move(callback));
+++  }
+++}
+++
++ }  // namespace ui
++diff --git ui/ozone/platform/wayland/wayland_embedder.h ui/ozone/platform/wayland/wayland_embedder.h
++index 0e3b364..6669ef4 100644
++--- ui/ozone/platform/wayland/wayland_embedder.h
+++++ ui/ozone/platform/wayland/wayland_embedder.h
++@@ -6,6 +6,7 @@
++ #define UI_OZONE_PLATFORM_WAYLAND_WAYLAND_EMBEDDER_H_
++ 
++ #include "base/component_export.h"
+++#include "base/functional/callback_forward.h"
++ #include "ui/gfx/native_ui_types.h"
++ 
++ struct wl_display;
++@@ -61,6 +62,16 @@ void UnregisterForeignWaylandSurface(gfx::AcceleratedWidget widget);
++ COMPONENT_EXPORT(OZONE)
++ void RegisterForeignXdgSurface(wl_surface* surface, xdg_surface* xdg_surface);
++ 
+++// Calls |callback| with each frame the window embedded as |widget| commits:
+++// the share of the window the frame changed, from 0 to 1. An embedder can
+++// draw at a lower rate while frames change little. Replaces an earlier
+++// callback; a null one removes it. Ignored if |widget| isn't an embedded
+++// window. UI thread only.
+++COMPONENT_EXPORT(OZONE)
+++void SetEmbeddedWindowFrameCallback(
+++    gfx::AcceleratedWidget widget,
+++    base::RepeatingCallback<void(float)> callback);
+++
++ // Internal. WaylandConnection publishes the display it is using here.
++ void SetActiveWaylandDisplay(wl_display* display);
++ void SetActiveWaylandConnection(WaylandConnection* connection);

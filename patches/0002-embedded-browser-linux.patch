@@ -21,6 +21,12 @@ the pull requests of patches/0001.
   message from the browser process, with the share of the browser the
   frame changed, so the client can lower the rate while frames change
   little.
+- Opaque frames: on Wayland, Chromium draws even an opaque window's frames
+  in RGBA_8888 (crbug.com/40719968). A compositor may go by a subsurface's
+  buffer format rather than its opaque region: Hyprland blurred behind the
+  embedded page on every frame, three times its cost for brwsr's own
+  surfaces. With --brwsr-opaque-rgbx, frames without alpha are RGBX_8888
+  where the compositor takes it (wayland_embed_brwsr.patch).
 
 diff --git i/libcef/browser/alloy/alloy_browser_host_impl.cc w/libcef/browser/alloy/alloy_browser_host_impl.cc
 index 83bbddd5..e03b84ad 100644
@@ -313,10 +319,10 @@ index 1a029ac8..f5cc952b 100644
  ]
 diff --git i/patch/patches/wayland_embed_brwsr.patch w/patch/patches/wayland_embed_brwsr.patch
 new file mode 100644
-index 00000000..b8c23322
+index 00000000..72d50fb5
 --- /dev/null
 +++ w/patch/patches/wayland_embed_brwsr.patch
-@@ -0,0 +1,186 @@
+@@ -0,0 +1,215 @@
 +diff --git ui/ozone/platform/wayland/host/wayland_embedded_window.cc ui/ozone/platform/wayland/host/wayland_embedded_window.cc
 +index 2fa789d..6369e7b 100644
 +--- ui/ozone/platform/wayland/host/wayland_embedded_window.cc
@@ -503,3 +509,32 @@ index 00000000..b8c23322
 + // Internal. WaylandConnection publishes the display it is using here.
 + void SetActiveWaylandDisplay(wl_display* display);
 + void SetActiveWaylandConnection(WaylandConnection* connection);
++diff --git ui/ozone/platform/wayland/host/wayland_screen.cc ui/ozone/platform/wayland/host/wayland_screen.cc
++index bd66860..899c80f 100644
++--- ui/ozone/platform/wayland/host/wayland_screen.cc
+++++ ui/ozone/platform/wayland/host/wayland_screen.cc
++@@ -7,6 +7,7 @@
++ #include <set>
++ #include <vector>
++ 
+++#include "base/command_line.h"
++ #include "base/feature_list.h"
++ #include "base/notimplemented.h"
++ #include "base/observer_list.h"
++@@ -121,6 +122,16 @@ WaylandScreen::WaylandScreen(WaylandConnection* connection)
++   // successfully. Enable that back when the issue is resolved.
++   DCHECK(!image_format_no_alpha_);
++   image_format_no_alpha_ = image_format_alpha_;
+++  // brwsr: an embedded browser is a subsurface of the client's window, and a
+++  // compositor may treat a subsurface as opaque by its buffer format alone,
+++  // not its opaque region: Hyprland blurs behind RGBA frames of an opaque
+++  // page on every frame. Opt in to RGBX_8888 for frames without alpha, where
+++  // the compositor takes it, despite the TODO above.
+++  if (base::CommandLine::ForCurrentProcess()->HasSwitch(
+++          "brwsr-opaque-rgbx") &&
+++      format_modifiers_map.contains(viz::SinglePlaneFormat::kRGBX_8888)) {
+++    image_format_no_alpha_ = viz::SinglePlaneFormat::kRGBX_8888;
+++  }
++ 
++   if (!image_format_hdr_)
++     image_format_hdr_ = image_format_alpha_;

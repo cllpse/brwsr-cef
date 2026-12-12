@@ -1,0 +1,91 @@
+name: Watch CEF for brwsr
+
+# Every night, looks in CEF's build index for the newest stable CEF, of any
+# major version. When it's newer than CEF_VERSION on the wayland-embed branch
+# (the "embedded" variant brwsr ships with), writes it there and starts Build
+# CEF of that branch for linux64, which publishes the release brwsr's own
+# workflow (cllpse/brwsr, CEF update) picks up.
+#
+# A version is started once: the next nights, CEF_VERSION has it already. A
+# build that fails, such as when a new major version's Chromium no longer takes
+# the branch's patches, fails its run, and GitHub tells whoever last changed
+# the schedule below. Carry it on by hand (Re-run failed jobs, resume_run), or
+# fix the patches on wayland-embed and run Build CEF there again.
+#
+# It runs from main because GitHub runs scheduled workflows only from the
+# default branch.
+
+on:
+  schedule:
+    # CEF's branches get their commits between the afternoon and 1:30 of the
+    # night, Paris time; its index has the build a little later.
+    - cron: "30 3 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only say whether there is a new version, without building it
+        type: boolean
+        default: false
+
+permissions:
+  contents: write # commits CEF_VERSION on wayland-embed
+  actions: write # starts Build CEF
+
+concurrency:
+  group: watch-brwsr
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    name: Look for a new CEF
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BRANCH: wayland-embed
+    steps:
+      # Its credentials stay, for the push of CEF_VERSION.
+      - uses: actions/checkout@v7
+        with:
+          ref: wayland-embed
+
+      - name: Compare CEF's newest stable version with CEF_VERSION
+        id: latest
+        run: |
+          set -euo pipefail
+          latest="$(curl -fsSL --retry 3 https://cef-builds.spotifycdn.com/index.json |
+            jq -r '.linux64.versions[] | select(.channel == "stable") | .cef_version' |
+            sort -V | tail -1)"
+          current="$(cat CEF_VERSION)"
+          if [[ ! $latest =~ ^[0-9]+\.[0-9]+\.[0-9]+\+g[0-9a-f]+\+chromium-[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::CEF's index gave '$latest', not a CEF version."
+            exit 1
+          fi
+          new=false
+          if [[ $latest != "$current" && "$(printf '%s\n%s\n' "$current" "$latest" | sort -V | tail -1)" == "$latest" ]]; then
+            new=true
+            echo "New stable CEF: **$latest** (CEF_VERSION on $BRANCH is $current)." | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No newer stable CEF than $current (the newest is $latest)." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "version=$latest" >> "$GITHUB_OUTPUT"
+          echo "new=$new" >> "$GITHUB_OUTPUT"
+
+      - name: Write it in CEF_VERSION on wayland-embed
+        if: steps.latest.outputs.new == 'true' && !inputs.dry_run
+        env:
+          VERSION: ${{ steps.latest.outputs.version }}
+        run: |
+          echo "$VERSION" > CEF_VERSION
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Move to CEF $VERSION" CEF_VERSION
+          git push origin "HEAD:$BRANCH"
+
+      # The version is also given as cef_version, for the name of the run.
+      - name: Build it
+        if: steps.latest.outputs.new == 'true' && !inputs.dry_run
+        env:
+          VERSION: ${{ steps.latest.outputs.version }}
+        run: |
+          gh workflow run build.yml --ref "$BRANCH" -f platforms=linux64 -f cef_version="$VERSION"
+          echo "Started Build CEF of $VERSION on $BRANCH for linux64." | tee -a "$GITHUB_STEP_SUMMARY"

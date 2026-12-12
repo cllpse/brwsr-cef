@@ -9,8 +9,8 @@ name: Watch CEF
 # build that fails is carried on by hand (Re-run failed jobs, resume_run).
 
 on:
-  # No schedule: brwsr pins one CEF version (the cef crate's), and moves to the
-  # next one on purpose, by hand.
+  # No schedule: brwsr ships the wayland-embed branch's variant, which Watch CEF
+  # for brwsr (watch-brwsr.yml) builds every night there is a new version.
   workflow_dispatch:
     inputs:
       dry_run:
